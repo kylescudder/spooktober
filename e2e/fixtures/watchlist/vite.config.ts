@@ -30,7 +30,7 @@ export default defineConfig({
         }
         if (
           source === '../components/better-auth-user-menu' &&
-          importer?.endsWith('/src/routes/index.tsx')
+          importer?.endsWith('/src/views/WatchlistPage.tsx')
         ) {
           return fileURLToPath(new URL('./user-menu.tsx', import.meta.url))
         }
