@@ -1,12 +1,7 @@
-import {
-  createRootRoute,
-  HeadContent,
-  Link,
-  Outlet,
-  Scripts
-} from '@tanstack/react-router'
+import { createRootRoute, Link, Outlet } from '@tanstack/react-router'
 import { AuthMessage } from '../components/auth-message'
 import appCss from '../styles.css?url'
+import { RootDocument } from '../views/RootLayout'
 
 export const Route = createRootRoute({
   head: () => ({
@@ -39,17 +34,3 @@ export const Route = createRootRoute({
     </AuthMessage>
   )
 })
-
-function RootDocument({ children }: { children: React.ReactNode }) {
-  return (
-    <html lang='en'>
-      <head>
-        <HeadContent />
-      </head>
-      <body className='antialiased'>
-        {children}
-        <Scripts />
-      </body>
-    </html>
-  )
-}
