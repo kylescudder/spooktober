@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
+import { requireEnv } from './support/env'
 
 // Covers the shared auth form (TanStack Form validation and server-error
 // handling) on the sign-in page. Runs signed out.
@@ -17,9 +18,8 @@ test('an empty sign-in form focuses the first missing field instead of signing i
 test('a wrong password keeps the visitor on sign-in with an error', async ({
   page
 }) => {
-  test.skip(!process.env.E2E_USERNAME, 'Requires the seeded test account')
   await page.goto('/auth/sign-in')
-  await page.locator('#email').fill(process.env.E2E_USERNAME!)
+  await page.locator('#email').fill(requireEnv('E2E_USERNAME'))
   await page.locator('#password').fill(`wrong-${randomUUID()}`)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
   await expect(page.getByRole('alert').first()).toBeVisible()
@@ -31,10 +31,6 @@ test('an address that is no longer allowed cannot sign in, even with the right p
   browser,
   baseURL
 }, info) => {
-  test.skip(
-    !process.env.E2E_OUTSIDER_USERNAME,
-    'Requires the seeded outsider account'
-  )
   // A separate rate-limit bucket, so this sign-in does not spend the budget
   // the other sign-in tests share.
   const context = await browser.newContext({
@@ -49,8 +45,8 @@ test('an address that is no longer allowed cannot sign in, even with the right p
   try {
     const page = await context.newPage()
     await page.goto('/auth/sign-in?redirectTo=%2Fprofile')
-    await page.locator('#email').fill(process.env.E2E_OUTSIDER_USERNAME!)
-    await page.locator('#password').fill(process.env.E2E_OUTSIDER_PASSWORD!)
+    await page.locator('#email').fill(requireEnv('E2E_OUTSIDER_USERNAME'))
+    await page.locator('#password').fill(requireEnv('E2E_OUTSIDER_PASSWORD'))
     await page.getByRole('button', { name: 'Sign In', exact: true }).click()
     await expect(
       page.getByText('This account does not have access.')

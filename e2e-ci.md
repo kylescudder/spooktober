@@ -2,8 +2,12 @@
 
 Every pull request runs the permanent browser suite in the independent `E2E tests`
 job in `.github/workflows/ci.yml`. It has no dependency on lint, typechecking or
-unit-test jobs. Failures fail the check; reports and logs are retained for seven
-days on success and failure. Authentication storage state is excluded from uploads.
+unit-test jobs. Both Playwright configurations always run; any failed, skipped or
+flaky test, or fewer tests than expected, fails the check (`e2e/verify-results.ts`),
+and `test.only` is refused on CI. Reports, screenshots and logs (`artifacts/`,
+`state/e2e/playwright-report/`, `state/e2e/test-results/`, `state/e2e/results.json`)
+are retained for seven days on success and failure. Authentication storage state
+is excluded from uploads.
 
 Run locally with Bun 1.4.4:
 
