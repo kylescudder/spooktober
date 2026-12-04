@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test'
+import { requireEnv } from './support/env'
 
-const base = `http://127.0.0.1:${Number(process.env.E2E_PORT || 8080) + 3}`
-test.skip(
-  !process.env.E2E_WATCHLIST_DATABASE_URL,
-  'Requires a disposable PostgreSQL control database; the session is supplied at the existing trusted-session seam.'
-)
+// The fixture host fakes the signed-in viewer at the trusted-session seam and
+// replaces the server loader; signed-in journeys against the production server
+// live in watchlist.auth.ts.
+requireEnv('E2E_WATCHLIST_DATABASE_URL')
+const base = `http://127.0.0.1:${requireEnv('E2E_FIXTURE_PORT')}`
 
 test('defaults follow the current year; selecting a year survives reload and browser navigation', async ({
   page

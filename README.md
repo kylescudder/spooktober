@@ -81,7 +81,7 @@ bunx --no-install playwright install chromium
 bun run test:e2e
 ```
 
-To include authenticated watchlist UI coverage against real PostgreSQL, set `E2E_WATCHLIST_DATABASE_URL` to a disposable control database ending in `_test` when running `bun run test:e2e`. The test-only Vite host creates its own database and mounts the production watchlist route, with the signed-in session supplied at the existing trusted-session seam and the server loader replaced by an API read. Tests exercise the real tRPC transport, validation and storage, covering the current-year default (including a new calendar year), year URLs/reloads/history, independent lists/progress/order, and failed-save retry at desktop/mobile sizes. This fixture is absent from production builds and does not verify real sign-in or server rendering of an authenticated season.
+`bun run test:e2e` runs two Playwright configurations against the production build (see [Self-contained browser tests](#self-contained-browser-tests)). The signed-in suite (`e2e/*.auth.ts`) signs in through the real sign-in page and covers adding, ticking, renaming, removing and reordering films (mouse and keyboard), server-rendered year links and separate years, two viewers sharing changes, failed-save retry, sign-out, signed-out and forged sessions, session expiry, access revoked mid-session, and cross-site write protection. A separate test-only Vite host (`e2e/films.spec.ts`, `e2e/years.spec.ts`) mounts the production watchlist route with the signed-in viewer supplied at the existing trusted-session seam and the server loader replaced by an API read; it covers detailed retry, keyboard and year-picker edge cases against the real tRPC transport and PostgreSQL. That fixture is absent from production builds.
 
 Integration tests require a disposable PostgreSQL cluster with a privileged test login. They create uniquely named databases; the control database must end in `_test`. With the local development cluster:
 
@@ -90,9 +90,9 @@ docker compose -f compose.dev.yaml exec postgres createdb -U spooktober_owner sp
 TEST_DATABASE_URL='postgres://spooktober_owner:local-development-only@127.0.0.1:54329/spooktober_test?sslmode=disable' bun run test:integration
 ```
 
-Create the control database once. Tests cover migrations, restricted runtime permissions, typed tRPC transport, trusted-session access policy and origin protection, simultaneous changes across pools, and atomic JSON import/export with timestamp precision. The Playwright suite covers setup pages at desktop/mobile sizes, metadata, unknown routes, readiness, and fail-closed API responses without Better Auth settings. Better Auth sign-in, sessions, passkeys, profile photos and access policy are covered by the integration tests against real PostgreSQL. Set `E2E_DATABASE_URL` to a disposable migrated PostgreSQL database to verify healthy readiness; otherwise it checks the unavailable response. Authenticated browser editing outside the watchlist fixture is not simulated.
+Create the control database once. Tests cover migrations, restricted runtime permissions, typed tRPC transport, trusted-session access policy and origin protection, simultaneous changes across pools, and atomic JSON import/export with timestamp precision. The public Playwright suite covers setup pages at desktop/mobile sizes, metadata, unknown routes, readiness, and fail-closed API responses without Better Auth settings. Email codes, magic links, passkeys, rate limits and profile photos are covered by the integration tests against real PostgreSQL.
 
-The image build runs type checks and database-independent tests; run integration checks before releasing. These tests exercise the server access policy with trusted session fixtures; verify real sign-in, sign-out and session expiry separately with configured settings.
+The image build runs type checks and database-independent tests; run integration checks before releasing. These tests exercise the server access policy with trusted session fixtures; real password sign-in, sign-out and session expiry are covered by `bun run test:e2e`.
 
 ## Self-hosting
 
@@ -124,10 +124,27 @@ throwaway account with a random password, builds the app, and signs in through
 the real password form. It stops and removes the cluster on completion.
 No production accounts or stored credentials are needed.
 
-Tests live permanently in `e2e/`. Reports are ignored artifacts.
-`E2E_SKIP_BUILD=1` reuses a current build. `E2E_DATABASE_URL` may name a
+Tests live permanently in `e2e/`. Reports are ignored artifacts. Name new
+browser tests `*.spec.ts` (public pages and the fixture host) or `*.auth.ts`
+(signed in); other names are not discovered. Each run must report no failed,
+skipped or flaky tests and at least the expected number of passes
+(`e2e/verify-results.ts`; raise the minimums in `e2e/run.ts` when adding
+tests). ESLint rejects committed `.only`, `.skip`, `.todo` and `.fixme`.
+The harness seeds four throwaway accounts: a tester and a second viewer (both
+signed in by `e2e/setup.ts`), a member whose access a test revokes, and a
+verified address outside the allowlist. Tests that sign in clear the
+disposable database's sign-in rate-limit budget first, because local
+requests share one bucket. Session and access-revocation tests run on desktop
+only. Extra arguments (for example `--grep` or a file) are passed to both
+configurations; a filtered run must pass at least one test, and skips no
+minimum. Each run empties the film table first, so a reused database starts
+clean.
+`E2E_SKIP_BUILD=1` reuses a current build. `E2E_EVIDENCE=1` keeps a screenshot
+and video of every signed-in test in `state/e2e/test-results/` for PR evidence;
+videos include sign-in steps, so keep them local. `E2E_DATABASE_URL` may name a
 disposable local PostgreSQL database whose name starts with
 `spooktober_e2e_test` and ends in `_test` (for example
 `spooktober_e2e_test_local_test`); migrations and
 fixtures modify that database, so never point it at valuable data.
-Passkeys, real email delivery and production are not exercised.
+Passkeys, email codes and magic links in the browser, real email delivery,
+touch dragging, Safari and production are not exercised.

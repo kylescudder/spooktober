@@ -101,7 +101,7 @@ export default defineConfig({
   ],
   server: {
     host: '127.0.0.1',
-    port: Number(process.env.E2E_PORT || 8080) + 3,
+    port: Number(process.env.E2E_FIXTURE_PORT),
     strictPort: true,
     fs: { allow: [fileURLToPath(new URL('../../..', import.meta.url))] }
   }

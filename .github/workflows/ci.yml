@@ -115,6 +115,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The production server runs on Node.js, which must meet package.json engines.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
@@ -125,6 +129,10 @@ jobs:
       - name: Install Chromium
         run: bunx --no-install playwright install --with-deps chromium
       - name: Run end-to-end tests
+        # Reuses the build above. Fails on any failed, skipped or flaky test, or
+        # fewer tests than expected (e2e/verify-results.ts).
+        env:
+          E2E_SKIP_BUILD: '1'
         run: |
           set -o pipefail
           mkdir -p artifacts/e2e-ci
@@ -135,9 +143,9 @@ jobs:
         with:
           name: e2e-evidence
           retention-days: 7
+          # Browser storage state (state/e2e/auth*.json) is never uploaded.
           path: |
-            artifacts/tanstack-migration/
-            artifacts/year-picker/
+            artifacts/
             state/e2e/playwright-report/
             state/e2e/test-results/
-            artifacts/e2e-ci/
+            state/e2e/results.json
