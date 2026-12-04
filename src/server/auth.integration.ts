@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import sharp from 'sharp'
+import { hashPassword } from 'better-auth/crypto'
 import {
   createDatabase,
   type Database,
@@ -13,6 +14,7 @@ import {
 } from './database.ts'
 import { parseWatchlist } from './watchlist.ts'
 import { createSpooktoberAuth } from './auth-factory.ts'
+import { authAccount, authUser } from './auth-schema.ts'
 import { createAuthRouteHandler } from './auth-route.ts'
 import { createTrpcHandler } from './trpc-handler.ts'
 import { createProfileHandler } from './profile-handler.ts'
@@ -372,6 +374,89 @@ test('unverified or removed emails lose watchlist access and cannot enrol passke
     (await fixture.request('/passkey/generate-register-options')).status,
     401
   )
+})
+
+test('sign-in is refused, without starting a session, for removed or unverified addresses', async (t) => {
+  const fixture = await authFixture(t)
+  const password = 'Disposable Password123!'
+  async function credentialUser(email: string, emailVerified: boolean) {
+    const id = randomUUID()
+    await fixture.db
+      .insert(authUser)
+      .values({ id, name: 'Fixture', email, emailVerified })
+    await fixture.db.insert(authAccount).values({
+      id: randomUUID(),
+      accountId: id,
+      providerId: 'credential',
+      userId: id,
+      password: await hashPassword(password)
+    })
+    return id
+  }
+  const sessionsFor = async (userId: string) =>
+    (
+      await rows(
+        fixture.db,
+        `SELECT id FROM auth_session WHERE user_id = '${userId}'`
+      )
+    ).length
+  const clearBudgets = () => rows(fixture.db, 'DELETE FROM auth_rate_limit')
+  const removed = await credentialUser('removed@example.com', true)
+  const unverified = await credentialUser('rhiann@example.com', false)
+  const kyle = await credentialUser('kyle@example.com', true)
+
+  // A wrong password still gets the ordinary answer, so the refusal below
+  // reveals nothing to someone who does not hold the credential.
+  assert.equal(
+    (
+      await fixture.request('/sign-in/email', {
+        email: 'removed@example.com',
+        password: 'not-the-password'
+      })
+    ).status,
+    401
+  )
+  // Better Auth refuses unverified passwords itself ("Email not verified");
+  // the session hook is what stops the removed address.
+  for (const [email, userId, message] of [
+    ['removed@example.com', removed, 'This account does not have access.'],
+    ['rhiann@example.com', unverified, 'Email not verified']
+  ] as const) {
+    await clearBudgets()
+    const refused = await fixture.request('/sign-in/email', { email, password })
+    assert.equal(refused.status, 403, email)
+    assert.equal((await refused.json()).message, message)
+    assert.equal(mergeCookies(refused).includes('session_token'), false)
+    assert.equal(await sessionsFor(userId), 0)
+  }
+
+  // Removing an address revokes sign-in for an account that used to work.
+  await clearBudgets()
+  const signedIn = await fixture.request('/sign-in/email', {
+    email: 'kyle@example.com',
+    password
+  })
+  assert.equal(signedIn.status, 200, await signedIn.clone().text())
+  const revokedAuth = createSpooktoberAuth(
+    fixture.db,
+    { ...fixture.settings, allowedEmails: ['rhiann@example.com'] },
+    async () => {}
+  )
+  await clearBudgets()
+  const revoked = await revokedAuth.handler(
+    new Request(authOrigin + '/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { Origin: authOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kyle@example.com', password })
+    })
+  )
+  assert.equal(revoked.status, 403)
+  assert.equal(
+    (await revoked.json()).message,
+    'This account does not have access.'
+  )
+  assert.equal(mergeCookies(revoked).includes('session_token'), false)
+  assert.equal(await sessionsFor(kyle), 1)
 })
 
 test('profile updates change names only', async (t) => {
