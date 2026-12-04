@@ -50,6 +50,8 @@ jobs:
         run: node --test deploy/receiver/server.test.mjs
       - name: Install dependencies
         run: HUSKY=0 bun install --frozen-lockfile
+      - name: Check dependency advisories
+        run: bun audit --audit-level high
       - name: Typecheck
         run: bun run typecheck
       - name: Lint
