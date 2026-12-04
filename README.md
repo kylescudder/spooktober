@@ -139,7 +139,9 @@ only. Extra arguments (for example `--grep` or a file) are passed to both
 configurations; a filtered run must pass at least one test, and skips no
 minimum. Each run empties the film table first, so a reused database starts
 clean.
-`E2E_SKIP_BUILD=1` reuses a current build. `E2E_DATABASE_URL` may name a
+`E2E_SKIP_BUILD=1` reuses a current build. `E2E_EVIDENCE=1` keeps a screenshot
+and video of every signed-in test in `state/e2e/test-results/` for PR evidence;
+videos include sign-in steps, so keep them local. `E2E_DATABASE_URL` may name a
 disposable local PostgreSQL database whose name starts with
 `spooktober_e2e_test` and ends in `_test` (for example
 `spooktober_e2e_test_local_test`); migrations and

@@ -3,6 +3,13 @@ import { defineConfig } from '@playwright/test'
 // Session-ending and access-revoking tests change server state for one
 // account, so they run once (desktop) rather than once per viewport.
 const desktopOnly = ['**/session.auth.ts', '**/access.auth.ts']
+// E2E_EVIDENCE=1 keeps a screenshot and video of every test for PR evidence.
+// Videos include in-test sign-ins, so they stay local and are never uploaded.
+const evidence = process.env.E2E_EVIDENCE === '1'
+const desktop = { width: 1280, height: 800 }
+const mobile = { width: 390, height: 844 }
+const recording = (size: { width: number; height: number }) =>
+  evidence ? { mode: 'on' as const, size } : ('off' as const)
 
 export default defineConfig({
   globalSetup: './e2e/setup.ts',
@@ -24,13 +31,16 @@ export default defineConfig({
     storageState: 'state/e2e/auth.json',
     // Sign-in steps fill passwords, so no traces are recorded.
     trace: 'off',
-    screenshot: 'only-on-failure'
+    screenshot: evidence ? 'on' : 'only-on-failure'
   },
   projects: [
-    { name: 'desktop', use: { viewport: { width: 1280, height: 800 } } },
+    {
+      name: 'desktop',
+      use: { viewport: desktop, video: recording(desktop) }
+    },
     {
       name: 'mobile',
-      use: { viewport: { width: 390, height: 844 } },
+      use: { viewport: mobile, video: recording(mobile) },
       testIgnore: desktopOnly
     }
   ],
