@@ -2,7 +2,6 @@
 """Spooktober application-owned hooks for the installed deployment service."""
 from datetime import datetime, timezone
 import json
-from pathlib import Path
 import re
 
 import deploy_core as core

@@ -246,33 +246,50 @@ test('a film one viewer adds appears for the other, and their changes come back'
   }
 })
 
-test('a failed add can be retried and saves the film exactly once', async ({
-  page
-}, info) => {
-  const year = season(info, 5)
-  await page.goto(`/?year=${year}`)
-  await page.getByRole('button', { name: 'Add film', exact: true }).click()
-  await page.getByRole('textbox', { name: 'Film title' }).fill('It Follows')
-  // The browser loses the request; the server is untouched.
-  await page.route('**/api/trpc/films.add*', (route) => route.abort(), {
-    times: 1
+// A request the server never saw, and a response lost after the server saved
+// the film. The retry reuses the film's identifier, so the second case only
+// passes if repeated adds are idempotent.
+for (const [block, failure] of [
+  [5, 'the request never reaches the server'],
+  [6, 'the response is lost after the server saves it']
+] as const) {
+  test(`a failed add can be retried and saves the film exactly once when ${failure}`, async ({
+    page
+  }, info) => {
+    const year = season(info, block)
+    await page.goto(`/?year=${year}`)
+    await page.getByRole('button', { name: 'Add film', exact: true }).click()
+    await page.getByRole('textbox', { name: 'Film title' }).fill('It Follows')
+    let committed = false
+    await page.route(
+      '**/api/trpc/films.add*',
+      async (route) => {
+        if (block === 6) {
+          committed = (await route.fetch()).ok()
+        }
+        await route.abort()
+      },
+      { times: 1 }
+    )
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Add film', exact: true })
+      .click()
+    await expect(page.getByRole('dialog').getByRole('alert')).toContainText(
+      'temporarily unavailable'
+    )
+    expect(committed).toBe(block === 6)
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.locator('.save-status')).toHaveText('Changes not saved')
+    const retried = saved(page, 'add')
+    await page
+      .locator('.save-error')
+      .getByRole('button', { name: 'Retry', exact: true })
+      .click()
+    expect((await retried).ok()).toBe(true)
+    await expect(page.locator('.save-error')).toHaveCount(0)
+    await page.reload()
+    await expect(page.locator('.film-title')).toHaveText(['It Follows'])
   })
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: 'Add film', exact: true })
-    .click()
-  await expect(page.getByRole('dialog').getByRole('alert')).toContainText(
-    'temporarily unavailable'
-  )
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(page.locator('.save-status')).toHaveText('Changes not saved')
-  const retried = saved(page, 'add')
-  await page
-    .locator('.save-error')
-    .getByRole('button', { name: 'Retry', exact: true })
-    .click()
-  expect((await retried).ok()).toBe(true)
-  await page.reload()
-  await expect(page.locator('.film-title')).toHaveText(['It Follows'])
-})
+}
