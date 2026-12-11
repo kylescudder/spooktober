@@ -42,7 +42,7 @@ const SUITES = [
     label: 'Signed-in app',
     config: 'playwright.auth.config.ts',
     results: 'state/e2e/results.json',
-    minimum: 28
+    minimum: 30
   }
 ]
 

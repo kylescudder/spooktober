@@ -2,7 +2,6 @@
 the real wait script, with only the public health endpoint stubbed."""
 import http.server
 import json
-import importlib.util
 import os
 from pathlib import Path
 import socket
