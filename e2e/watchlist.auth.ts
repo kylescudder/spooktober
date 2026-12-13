@@ -37,6 +37,9 @@ test('films can be added, ticked, renamed and removed, and every change survives
     })
   ).toBeVisible()
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  // Until its closing animation ends, the dialog hides the page from the
+  // accessibility tree, so "Add film" would find its submit button instead.
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByText('Our first fright is waiting.')).toBeVisible()
 
   await addFilm(page, 'The Thing')
