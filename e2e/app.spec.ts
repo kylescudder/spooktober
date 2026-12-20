@@ -67,16 +67,13 @@ test('readiness reports database health without revealing films', async ({
   request
 }) => {
   const response = await request.get('/healthz')
-  if (process.env.E2E_DATABASE_URL) {
-    expect(response.status()).toBe(200)
-    expect(await response.json()).toEqual({
-      ok: true,
-      revision: expect.any(String)
-    })
-    expect(response.headers()['x-spooktober-revision']).toBeTruthy()
-  } else {
-    expect(response.status()).toBe(503)
-    expect(await response.json()).toEqual({ ok: false })
-  }
+  // bun run test:e2e always provides a migrated throwaway database; the
+  // unavailable response is covered in src/server/health.integration.ts.
+  expect(response.status()).toBe(200)
+  expect(await response.json()).toEqual({
+    ok: true,
+    revision: expect.any(String)
+  })
+  expect(response.headers()['x-spooktober-revision']).toBeTruthy()
   expect(response.headers()['cache-control']).toBe('private, no-store')
 })

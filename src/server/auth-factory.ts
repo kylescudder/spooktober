@@ -7,6 +7,7 @@ import {
 } from 'better-auth/api'
 import { emailOTP, magicLink } from 'better-auth/plugins'
 import { drizzleAdapter } from '@better-auth/drizzle-adapter'
+import { eq } from 'drizzle-orm'
 import { passkey } from '@better-auth/passkey'
 import { z } from 'zod'
 import type { Database } from './database.ts'
@@ -260,6 +261,26 @@ export function createSpooktoberAuth(
                 message: 'This watchlist is private to Kyle and Rhiann.'
               })
             return { data: { ...user, email: user.email.trim().toLowerCase() } }
+          }
+        }
+      },
+      // Every sign-in method (password, passkey, email code, magic link) ends
+      // here, so an address removed from the allowlist, or one that is not
+      // verified, cannot start a session even with a valid password or passkey.
+      session: {
+        create: {
+          before: async (session) => {
+            const [user] = await database
+              .select({
+                email: schema.authUser.email,
+                emailVerified: schema.authUser.emailVerified
+              })
+              .from(schema.authUser)
+              .where(eq(schema.authUser.id, session.userId))
+            if (!isVerifiedAllowedUser(user, settings.allowedEmails))
+              throw new APIError('FORBIDDEN', {
+                message: 'This account does not have access.'
+              })
           }
         }
       }
