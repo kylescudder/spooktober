@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test'
+import { requireEnv } from './support/env'
 
-const base = `http://127.0.0.1:${Number(process.env.E2E_PORT || 8080) + 3}`
-test.skip(
-  !process.env.E2E_WATCHLIST_DATABASE_URL,
-  'Requires a disposable PostgreSQL control database; Clerk is replaced at the existing trusted-session seam.'
-)
+// The fixture host fakes the signed-in viewer at the trusted-session seam and
+// replaces the server loader; signed-in journeys against the production server
+// live in watchlist.auth.ts.
+requireEnv('E2E_WATCHLIST_DATABASE_URL')
+const base = `http://127.0.0.1:${requireEnv('E2E_FIXTURE_PORT')}`
 
 test('defaults follow the current year; selecting a year survives reload and browser navigation', async ({
   page
@@ -134,8 +135,10 @@ test('a failed save can be retried in the selected year without contaminating an
     'temporarily unavailable'
   )
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page.locator('.film-row')).toHaveCount(1)
+  await expect(page.locator('.save-status')).toHaveText('Saved for both of us')
   await page.reload()
   await expect(page.getByText('Suspiria', { exact: true })).toBeVisible()
   await page

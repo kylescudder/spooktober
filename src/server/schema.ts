@@ -37,3 +37,8 @@ export const films = pgTable(
     unique('films_position_unique').on(table.year, table.position)
   ]
 )
+
+// Better Auth's sign-in tables.
+export * from './auth-schema.ts'
+// The Better Auth user's private profile photo.
+export * from './profile-schema.ts'

@@ -28,7 +28,7 @@ Application-specific behavior is in `hooks.py`; deployment definitions are centr
 | ------------------ | ------------------------------------------------------------------------------ |
 | Checkout           | `/Users/kyle/platform/apps/spooktober`                                         |
 | Image repository   | `ghcr.io/kylescudder/spooktober`, public                                       |
-| App hostname       | `spooktober.kylescudder.co.uk`                                                 |
+| App hostname       | `spooktober.thescudders.org`                                                   |
 | App upstream       | `spooktober:8080` on `platform-web`                                            |
 | Database           | `spooktober`, private `postgres:5432` on internal `platform-db`                |
 | Database roles     | `spooktober_owner` for migrations and grants, `spooktober_runtime` for the app |
@@ -73,11 +73,10 @@ and nothing else; full detail stays in `state/deploy.log` and
 
 Files under the checkout:
 
-- `.env`: runtime database URL, production Clerk settings, allowed user IDs,
+- `.env`: runtime database URL, Better Auth and Brevo settings, allowed emails,
   public URL, actual network names and the successfully deployed image digest.
 - `.env.migration`: owner/migration database URL only.
 - `.env.deploy-hook`: UID/GID, web network and protected queue/secret paths.
-- `secrets/clerk-production.env`: retained private production auth settings.
 - `secrets/deploy-webhook-secret`: generated HMAC secret.
 - `backups/hosted-watchlist-cutover.json`: authoritative hosted-list snapshot.
 - `state/deployment.json`, `state/history.log`: deployed image/revision records.
@@ -86,7 +85,7 @@ Credential files are mode 0600, private directories 0700, and ignored by Git.
 Project role credentials remain in `/Users/kyle/platform/projects/spooktober`.
 GitHub receives only `DEPLOY_WEBHOOK_SECRET`, `CF_ACCESS_CLIENT_ID` and
 `CF_ACCESS_CLIENT_SECRET` in the `production` environment; it receives no
-database, Clerk, SSH or Docker credentials. Host-side `gh` uses the existing
+database, auth, SSH or Docker credentials. Host-side `gh` uses the existing
 authenticated Kyle account; do not copy that login into the receiver or GitHub.
 
 The first hosted import contains 20 films, three watched, with every ID, title,
@@ -103,59 +102,106 @@ in `.env.migration`:
 | Setting                                       | Value                                                                  |
 | --------------------------------------------- | ---------------------------------------------------------------------- |
 | `DATABASE_URL`                                | Restricted `spooktober_runtime` login for the `spooktober` database    |
-| `CLERK_PUBLISHABLE_KEY`                       | Production instance's public `pk_live_...` key                         |
-| `CLERK_SECRET_KEY`                            | Same instance's private `sk_live_...` key                              |
-| `CLERK_ALLOWED_USER_IDS`                      | Kyle and Rhiann's exact production user IDs, comma separated           |
-| `PUBLIC_URL`                                  | `https://spooktober.kylescudder.co.uk`                                 |
+| Better Auth settings                          | See [Sign-in with Better Auth](#sign-in-with-better-auth)              |
+| `PUBLIC_URL`                                  | `https://spooktober.thescudders.org`                                   |
 | `PLATFORM_WEB_NETWORK`, `PLATFORM_DB_NETWORK` | `platform-web`, `platform-db`                                          |
 | `SPOOKTOBER_IMAGE`                            | Successfully deployed `ghcr.io/kylescudder/spooktober@sha256:<digest>` |
 
 Percent-encode special characters in database URL credentials. `sslmode=disable`
 is for the private Docker database network; use the endpoint's required TLS
-configuration elsewhere. Only the Clerk publishable key reaches the browser.
-The legacy `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` name is also accepted, so existing runtime files need no immediate change. All settings are read at runtime; build arguments contain no credentials.
+configuration elsewhere. No setting reaches the browser. Settings the app no
+longer uses are ignored. All settings are read at runtime; build arguments
+contain no credentials.
 
 The image listens on `0.0.0.0:8080`, with a 256 MiB container limit, a 128 MiB
 JavaScript heap and four database connections. Its filesystem is read-only with
 a temporary `/tmp`; durable data lives in PostgreSQL. `/healthz` checks database
 connectivity and access to `films`, returning 200 or 503 without film data.
 
-## Clerk configuration
+## Canonical hostname
 
-Use the existing Spooktober application, `app_3KY8TyyPWhWcj8kdLfZTH7uW56L`:
+Production moved to `https://spooktober.thescudders.org` on 27 October 2026.
+Herman's `PUBLIC_URL` and `BETTER_AUTH_URL` use this origin.
 
-- Development instance: `ins_3KY8U3Is3W3o269nRbIVTDM86uT`.
-- Production instance: `ins_3KY8wpRSWNfSvus47xrxHGyrfSW`.
-- Kyle (`kyle@thescudders.org`) and Rhiann (`rhiann@thescudders.org`) already
-  have accounts in both instances. Use their saved instance-specific user IDs.
+The former `spooktober.kylescudder.co.uk` hostname remains registered to
+`spooktober-redirect:8080`. Herman's installed Compose configuration includes a
+small Caddy service using `deploy/redirect.Caddyfile` that sends permanent HTTP 308
+redirects to the new origin while preserving paths and query strings. Start
+that service when recovering the app's host configuration; it has no database
+network or published ports. The deploy webhook keeps its existing protected URL.
 
-Email-code sign-in is enabled; passwords, social sign-in and public registration
-are disabled. Home is `/`; custom sign-in and after-sign-out paths are `/sign-in`.
-The app accepts one or two exact `user_...` IDs and denies film access for missing,
-malformed or duplicate entries. Keep development and production keys/users separate.
+## Sign-in with Better Auth
 
-Local private `.env.clerk.production` is auth configuration only and is not loaded
-automatically by the app. Merge its values with the host's protected database/network
-configuration; the deployed copy is retained in `secrets/clerk-production.env`.
+Sign-in is self-hosted [Better Auth](https://www.better-auth.com). The owner
+migration `0001_better_auth` adds `auth_user`, `auth_session`, `auth_account`,
+`auth_verification`, `auth_passkey`, `auth_rate_limit` and `auth_email_limit`,
+and the runtime grant covers them. Films are shared between Kyle and Rhiann and
+are not keyed by user ID: access is decided by the email allow-list.
 
-The production CNAME records are listed below. Check them against the existing
-[production Domains page](https://dashboard.clerk.com/apps/app_3KY8TyyPWhWcj8kdLfZTH7uW56L/instances/ins_3KY8wpRSWNfSvus47xrxHGyrfSW/domains)
-before changing DNS. Keep proxying off (**DNS only**) and verify DNS, TLS
-certificates and email-domain verification there before release.
+Profile photos arrive with the additive migration
+`0002_profile`, which creates `user_profile` (one row per auth user, removed with
+it); the runtime grant covers it too. Uploads go to `/api/profile/avatar`, which
+requires a verified email still in `AUTH_ALLOWED_EMAILS`, accepts JPEG, PNG or
+WebP up to 2 MiB, and stores a `sharp` re-encoded, metadata-free 256-pixel JPEG
+in PostgreSQL, so the existing encrypted backups already cover it. Photos are
+served only to their owner with `no-store`.
 
-| Name                                           | Target                              |
-| ---------------------------------------------- | ----------------------------------- |
-| `clerk.spooktober.kylescudder.co.uk`           | `frontend-api.clerk.services`       |
-| `accounts.spooktober.kylescudder.co.uk`        | `accounts.clerk.services`           |
-| `clkmail.spooktober.kylescudder.co.uk`         | `mail.o5w90otf55dy.clerk.services`  |
-| `clk._domainkey.spooktober.kylescudder.co.uk`  | `dkim1.o5w90otf55dy.clerk.services` |
-| `clk2._domainkey.spooktober.kylescudder.co.uk` | `dkim2.o5w90otf55dy.clerk.services` |
+Keep these settings in the host's protected runtime configuration:
 
-The app needs outbound HTTPS/DNS to Clerk, and browsers must reach its Frontend
-API at `https://clerk.spooktober.kylescudder.co.uk`. Set `PUBLIC_URL` to the exact
-external HTTPS origin for session and write-origin checks. After changing keys or
-allowed IDs, recreate the app and verify real login/logout for both people,
-expired sessions and denial of an uninvited account.
+```dotenv
+BETTER_AUTH_URL=https://spooktober.thescudders.org
+BETTER_AUTH_SECRET=<stable, cryptographically random app-specific secret, 32+ characters>
+BREVO_API_KEY=<Spooktober transactional API key>
+AUTH_EMAIL_FROM=<verified Brevo sender on thescudders.org>
+AUTH_EMAIL_DAILY_LIMIT=40
+AUTH_ALLOWED_EMAILS=kyle@thescudders.org,rhiann@thescudders.org
+```
+
+A missing or invalid value shows the setup message, refuses the film API and
+answers 404 on `/api/profile/avatar`, and error messages
+name settings, never values. `BETTER_AUTH_URL` must be HTTPS in production and is
+also the passkey RP ID (its hostname) and origin. Keep the secret stable across
+releases and out of Git, image layers and CI.
+
+Changing these settings means recreating the app container; the process
+environment is not hot-swapped. Each person signs in once with an email code or
+magic link, which creates their account; a password can then be set from
+Profile. After changing settings, verify sign-in for both people, an uninvited
+address getting no email, the watchlist and sign-out.
+
+Sign-in lives at `/auth/<view>` and offers four methods that link to each other:
+password (`/auth/sign-in`), email code (`/auth/email-otp`), magic link
+(`/auth/magic-link`) and passkey, plus `/auth/forgot-password` and
+`/auth/reset-password`. They use the official Better Auth UI shadcn components,
+styled with the watchlist's colours. Every method returns to the watchlist, or a
+same-site `?redirectTo=` path such as `/profile`. `/auth/sign-up` redirects to
+sign-in; there is no sign-up.
+
+Access needs a session whose email is verified and still in
+`AUTH_ALLOWED_EMAILS`, checked on every page load and tRPC call: removing an
+address revokes its existing sessions' access on the next request. Accounts are
+created only for allowlisted addresses. Email codes are six digits, valid once
+for ten minutes with five attempts, and stored as a keyed HMAC. Magic links (10
+minutes, stored hashed) and password reset links (30 minutes) are single-use.
+Passwords are 12–128 characters, and a reset signs out other sessions. Mail goes
+only to allowlisted addresses; everyone else gets the same success response.
+Persistent limits: one email per recipient a minute and five an hour, an app-wide
+budget of `AUTH_EMAIL_DAILY_LIMIT` per rolling day, and per-IP limits on every
+auth endpoint (keyed on Cloudflare's `CF-Connecting-IP`). Emailed links and
+redirects must stay on this site. The app forwards only the Better Auth
+endpoints it uses; sign-up, account deletion, email change and email-code
+password reset answer 404.
+
+Signed-in viewers get an avatar menu with Profile and Sign out. `/profile` has a
+display name, optional first and last names, the read-only verified email, set or
+change password, passkeys and sign out. There are no profile photos (nowhere
+private to keep them). The email-code form survives a phone switching to the mail
+app: tab-scoped storage keeps only the email and request time for ten minutes,
+never the code.
+
+Emails are sent by Brevo's HTTP API (8 second timeout) with a branded layout and
+`/email-logo.png`; provider responses, codes, links and keys are never logged.
+Brevo's free plan adds a `List-Unsubscribe` header to transactional mail.
 
 ## Install and operate
 
@@ -222,7 +268,7 @@ sends the signed webhook, then runs [`await_release.py`](await_release.py):
 3. Only after the host reports success must the public `/healthz` report the commit
    in `X-Spooktober-Revision` (`READY_TIMEOUT`, 3 minutes).
 
-Protect `main` with required pull requests and a passing `CI / check`.
+Protect `main` with required pull requests and a passing `CI / Check`.
 
 The host deployer verifies the digest before running it. For independent verification:
 
@@ -251,7 +297,7 @@ managed Caddy block:
 ```sh
 cd /Users/kyle/platform
 python3 -B scripts/hostname.py add spooktober-deploy deploy.kylescudder.co.uk --upstream spooktober-deploy-hook:9000 --path /hooks/spooktober
-python3 -B scripts/hostname.py add spooktober spooktober.kylescudder.co.uk --upstream spooktober:8080
+python3 -B scripts/hostname.py --settings caddy/cloudflare-thescudders.json add spooktober spooktober.thescudders.org --upstream spooktober:8080
 ```
 
 The hook's Caddy route returns 404 for every other path, including its private
@@ -268,15 +314,14 @@ behind the same Access service token and also requires an HMAC over
 `status\n<digest>\n<revision>\n<timestamp>` (a webhook signature cannot be replayed
 against it) and a timestamp within five minutes. It returns only fixed-vocabulary fields.
 
-Clerk's production domain CNAMEs are DNS-only and separate from the tunnel.
-The runtime allows only Kyle and Rhiann's existing production user IDs.
+The runtime allows only Kyle and Rhiann's verified, allowlisted emails.
 Anonymous requests reveal no film data.
 
 Preserve session cookies, `Authorization`, `Origin`, `X-Spooktober-Request` and
 the external host/forwarded HTTPS information. Honor private/no-store caching for
 HTML and `/api/trpc`; bypass Cloudflare caching for authenticated pages and API
-responses. Public artwork and Vite static assets may be cached. The app uses
-Clerk directly; additional Basic Auth challenges interfere with sign-in.
+responses. Public artwork and Vite static assets may be cached. Additional
+Basic Auth challenges interfere with sign-in.
 
 ## Database maintenance
 
@@ -297,8 +342,10 @@ docker run --rm --read-only --network platform-db --env-file .env.migration \
   ghcr.io/kylescudder/spooktober@sha256:<digest> node database.cjs grant spooktober_runtime
 ```
 
-This gives `spooktober_runtime` read/insert/update on `films`, no access to the
-Drizzle migration journal (schema `drizzle`), and no delete or schema changes.
+This gives `spooktober_runtime` read/insert/update/delete on `films`, no access to the
+Drizzle migration journal (schema `drizzle`), and no schema changes.
+Film removal requires this updated grant; apply it before starting this release.
+The deployment hook runs it automatically, including when there are no new migrations.
 Databases from before Drizzle keep a read-only `schema_migrations`, so a rollback
 to those releases still starts.
 
@@ -367,7 +414,20 @@ one-connection client instead of importing the application pool. This leaves
 two slots for operator connections during a release; owner migrations use a
 separate role.
 
-CI exercises the real deployment client against an eight-connection test role,
+The shared application client retires idle connections after 20 seconds and
+allows 2 seconds to connect. It retains the 30-minute maximum lifetime,
+10-second statement timeout, 5-second lock timeout, UTC and `public` search path.
+postgres.js v4 retries a connection that PostgreSQL refuses for too many
+connections (`53300`) until `connect_timeout` has passed, rather than failing at
+once, so the 2-second limit (on every client, including migrations, health and
+tests) makes a refused connection fail in about 3 seconds instead of leaving
+requests waiting. Health uses a separate one-connection client with its own
+2-second connection and 3-second statement and response deadlines; failed probes
+retire it without touching the application pool. No role-limit or installed deployment-hook changes are needed
+for this policy.
+
+CI exercises the real application and deployment clients against an eight-connection test role,
 with all four application slots held open. Concurrent deployment queries must
 share one backend, health must still connect, two spare slots must remain usable,
-and a ninth connection must be rejected by PostgreSQL.
+and a ninth connection, made with the application's client settings, must be
+rejected by PostgreSQL with `53300` within 5 seconds.

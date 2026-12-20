@@ -1,17 +1,9 @@
-import { ClerkProvider } from '@clerk/tanstack-react-start'
-import {
-  createRootRoute,
-  HeadContent,
-  Link,
-  Outlet,
-  Scripts
-} from '@tanstack/react-router'
+import { createRootRoute, Link, Outlet } from '@tanstack/react-router'
 import { AuthMessage } from '../components/auth-message'
-import { loadClerkConfiguration } from '../lib/page-data'
 import appCss from '../styles.css?url'
+import { RootDocument } from '../views/RootLayout'
 
 export const Route = createRootRoute({
-  beforeLoad: async () => ({ clerk: await loadClerkConfiguration() }),
   head: () => ({
     meta: [
       { charSet: 'utf-8' },
@@ -29,7 +21,7 @@ export const Route = createRootRoute({
       { rel: 'icon', href: '/favicon.svg' }
     ]
   }),
-  component: Root,
+  component: Outlet,
   shellComponent: RootDocument,
   notFoundComponent: () => (
     <AuthMessage title='This page has wandered off.'>
@@ -42,46 +34,3 @@ export const Route = createRootRoute({
     </AuthMessage>
   )
 })
-
-function Root() {
-  const { clerk } = Route.useRouteContext()
-  if (!clerk.configured) return <Outlet />
-  return (
-    <ClerkProvider
-      publishableKey={clerk.publishableKey}
-      signInUrl='/sign-in'
-      signUpUrl='/sign-in'
-      signInForceRedirectUrl='/'
-      signUpForceRedirectUrl='/'
-      afterSignOutUrl='/sign-in'
-      appearance={{
-        variables: {
-          colorPrimary: '#ed9751',
-          colorBackground: '#20201c',
-          colorForeground: '#f2e9dc',
-          colorMutedForeground: '#aaa596',
-          colorInput: '#171714',
-          colorInputForeground: '#f2e9dc',
-          colorBorder: '#3a382f',
-          borderRadius: '0.625rem'
-        }
-      }}
-    >
-      <Outlet />
-    </ClerkProvider>
-  )
-}
-
-function RootDocument({ children }: { children: React.ReactNode }) {
-  return (
-    <html lang='en'>
-      <head>
-        <HeadContent />
-      </head>
-      <body className='antialiased'>
-        {children}
-        <Scripts />
-      </body>
-    </html>
-  )
-}

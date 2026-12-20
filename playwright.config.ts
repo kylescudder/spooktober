@@ -1,12 +1,24 @@
 import { defineConfig, devices } from '@playwright/test'
 
-const port = Number(process.env.E2E_PORT || 8080)
+// Run with `bun run test:e2e`, which provisions the database and free ports.
+const required = (name: string) => {
+  const value = process.env[name]
+  if (!value) throw new Error(`${name} is not set; run bun run test:e2e.`)
+  return value
+}
+const port = Number(required('E2E_PORT'))
+const fixturePort = Number(required('E2E_FIXTURE_PORT'))
+const databaseUrl = required('E2E_DATABASE_URL')
 
 export default defineConfig({
   testDir: './e2e',
   outputDir: 'artifacts/tanstack-migration/test-results',
+  // A committed test.only would silently drop the rest of the suite.
+  forbidOnly: !!process.env.CI,
+  retries: 0,
   reporter: [
     ['list'],
+    ['json', { outputFile: 'artifacts/tanstack-migration/results.json' }],
     [
       'html',
       {
@@ -32,30 +44,8 @@ export default defineConfig({
         HOST: '127.0.0.1',
         PORT: String(port),
         PUBLIC_URL: '',
-        CLERK_PUBLISHABLE_KEY: '',
-        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: '',
-        VITE_CLERK_PUBLISHABLE_KEY: '',
-        CLERK_SECRET_KEY: '',
-        DATABASE_URL:
-          process.env.E2E_DATABASE_URL ||
-          'postgres://unavailable@127.0.0.1:1/spooktober_test'
-      }
-    },
-    {
-      command: 'bun run start',
-      url: `http://127.0.0.1:${port + 2}/sign-in`,
-      reuseExistingServer: false,
-      // Public, deliberately nonfunctional fixture keys exercise Clerk's real
-      // signed-out middleware. They cannot authenticate a user or call Clerk APIs.
-      env: {
-        HOST: '127.0.0.1',
-        PORT: String(port + 2),
-        PUBLIC_URL: `http://127.0.0.1:${port + 2}`,
-        CLERK_PUBLISHABLE_KEY: 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk',
-        CLERK_SECRET_KEY: 'sk_test_fixture',
-        CLERK_ALLOWED_USER_IDS: 'user_Kyle,user_Rhiann',
-        CLERK_TELEMETRY_DISABLED: 'true',
-        DATABASE_URL: 'postgres://unavailable@127.0.0.1:1/spooktober_test'
+        AUTH_ALLOWED_EMAILS: '',
+        DATABASE_URL: databaseUrl
       }
     },
     {
@@ -63,7 +53,7 @@ export default defineConfig({
       // no authentication bypass or fixture route in the application build.
       command:
         'bunx --no-install vite --config e2e/fixtures/watchlist/vite.config.ts',
-      url: `http://127.0.0.1:${port + 3}`,
+      url: `http://127.0.0.1:${fixturePort}`,
       reuseExistingServer: false
     }
   ]

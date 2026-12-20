@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { createDeploymentDatabase } from './deployment-database.ts'
+import { createDatabase } from './database.ts'
 import postgres from 'postgres'
 function connect(url: string, max: number) {
-  return adapt(postgres(url, { max, connect_timeout: 3, onnotice: () => {} }))
+  return adapt(postgres(url, { max, connect_timeout: 2, onnotice: () => {} }))
 }
 function adapt(pool: postgres.Sql): Client {
   return {
@@ -38,7 +39,7 @@ async function checkBudget() {
   const controlUrl = process.env.TEST_DATABASE_URL
   if (
     !controlUrl ||
-    !/^\/(postgres|[a-z_]+_test)$/.test(new URL(controlUrl).pathname)
+    !/^\/(postgres|[a-z0-9_]+_test)$/.test(new URL(controlUrl).pathname)
   )
     throw new Error(
       'TEST_DATABASE_URL must name postgres or a disposable database ending in _test'
@@ -59,12 +60,20 @@ async function checkBudget() {
     const url = new URL(controlUrl)
     url.username = role
     url.password = ''
-    const app = connect(url.toString(), 4)
+    const app = adapt(createDatabase(url.toString()).$client)
     const deployment = adapt(createDeploymentDatabase(url.toString()).$client)
     const health = connect(url.toString(), 1)
     const spare = connect(url.toString(), 2)
-    const overflow = connect(url.toString(), 1)
+    // The app's own client settings, so a longer connect_timeout fails the timing check.
+    const overflow = adapt(createDatabase(url.toString(), 1).$client)
     pools.push(app, deployment, health, spare, overflow)
+    // Exercise the real application factory under load, not a lookalike test pool.
+    const appRows = await Promise.all(
+      Array.from({ length: 12 }, () =>
+        app.query('SELECT pg_backend_pid() AS pid, pg_sleep(0.05)')
+      )
+    )
+    assert.equal(new Set(appRows.map(([row]) => row!.pid)).size, 4)
     // Hold every application slot, rather than relying on a quiet test pool.
     for (let i = 0; i < 4; i++) {
       const connection = await app.reserve()
@@ -89,16 +98,23 @@ async function checkBudget() {
       await connection.query('SELECT 1')
     }
     let rejected = false
+    const started = performance.now()
     try {
       await overflow.query('SELECT 1')
     } catch (error) {
       const value = error as { code?: string; errno?: string }
       rejected = value.code === '53300' || value.errno === '53300'
     }
+    const elapsed = performance.now() - started
     assert.equal(
       rejected,
       true,
       'The ninth connection must hit the real role limit'
+    )
+    // postgres.js v4 retries 53300 until connect_timeout (2 s), then rejects.
+    assert.ok(
+      elapsed < 5000,
+      `A refused connection must fail fast, took ${Math.round(elapsed)} ms`
     )
   } finally {
     await Promise.all(held.map((connection) => connection.release()))

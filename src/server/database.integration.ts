@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process'
 import { createTRPCClient, httpBatchLink } from '@trpc/client'
 import {
   addFilm,
+  databaseConfig,
   createDatabase,
   type Database,
   grantRuntimeAccess,
@@ -13,11 +14,14 @@ import {
   listFilms,
   markWatched,
   migrateDatabase,
+  editFilm,
+  removeFilm,
   reorderFilms
 } from './database.ts'
 import { normalizeTimestamp, parseWatchlist } from './watchlist.ts'
 import { createTrpcHandler } from './trpc-handler.ts'
 import type { AppRouter } from './trpc.ts'
+import type { Viewer } from './auth.ts'
 
 async function testDatabase(t: TestContext) {
   const value = process.env.TEST_DATABASE_URL
@@ -42,6 +46,64 @@ async function testDatabase(t: TestContext) {
 }
 
 const seed = async () => parseWatchlist(await readFile('src/seed.json'))
+
+test('database clients retain bounded connection and session safeguards', async (t) => {
+  const { pool, url } = await testDatabase(t)
+  const options = databaseConfig(url.href)
+  assert.equal(options.max, 4)
+  assert.equal(options.connect_timeout, 2)
+  assert.equal(options.idle_timeout, 20)
+  assert.equal(options.max_lifetime, 1800)
+  const [settings] = await pool.$client`SELECT
+    current_setting('statement_timeout') AS statement_timeout,
+    current_setting('lock_timeout') AS lock_timeout,
+    current_setting('TimeZone') AS timezone,
+    current_setting('search_path') AS search_path`
+  assert.deepEqual(
+    { ...settings },
+    {
+      statement_timeout: '10s',
+      lock_timeout: '5s',
+      timezone: 'UTC',
+      search_path: 'public'
+    }
+  )
+})
+
+test(
+  'idle application connections retire and reconnect without losing annual films',
+  { timeout: 30000 },
+  async (t) => {
+    const { pool, control } = await testDatabase(t)
+    await migrateDatabase(pool)
+    const id = randomUUID()
+    await addFilm(pool, id, 'Halloween', 2026)
+    await markWatched(pool, id, true, 2026)
+    const before = await listFilms(pool, 2026)
+    const [backend] = await pool.$client`SELECT pg_backend_pid() AS pid`
+    const started = Date.now()
+    const deadline = started + 25000
+    // Observe from a separate client: querying the app would restart its idle timer.
+    for (;;) {
+      const [activity] = await control.$client`SELECT count(*)::int AS connected
+      FROM pg_stat_activity WHERE pid = ${backend!.pid}`
+      if (activity!.connected === 0) break
+      assert.ok(
+        Date.now() < deadline,
+        'The application connection must retire after 20 idle seconds'
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    assert.ok(
+      Date.now() - started >= 19000,
+      'Do not retire idle application connections early'
+    )
+    assert.deepEqual(await listFilms(pool, 2026), before)
+    assert.deepEqual(await listFilms(pool, 2027), [])
+    const [reconnected] = await pool.$client`SELECT pg_backend_pid() AS pid`
+    assert.notEqual(reconnected!.pid, backend!.pid)
+  }
+)
 
 test('deployment CLI exports and restores every season when the current year is empty', async (t) => {
   const { pool, url } = await testDatabase(t)
@@ -181,14 +243,14 @@ test('annual lists keep additions, watched progress and order separate', async (
   assert.deepEqual(await listFilms(pool, 2027), nextYear)
 })
 
-test('migrations are repeatable and record one baseline', async (t) => {
+test('migrations are repeatable and record the baseline, auth and profile tables once', async (t) => {
   const { pool } = await testDatabase(t)
   await migrateDatabase(pool)
   await migrateDatabase(pool)
   assert.deepEqual(await listFilms(pool), [])
   const [journal] = await pool.$client`
     SELECT count(*)::int AS applied FROM drizzle.__drizzle_migrations`
-  assert.equal(journal!.applied, 1)
+  assert.equal(journal!.applied, 3)
 })
 
 test('the baseline adopts a database from the pre-Drizzle migrations', async (t) => {
@@ -312,6 +374,49 @@ test('JSON restore preserves nanoseconds, refuses overwrite and rolls back parti
   assert.deepEqual(await listFilms(clean), [])
 })
 
+test('edits and removals coordinate across pools without resurrecting films or losing additions', async (t) => {
+  const { pool, url, cleanup } = await testDatabase(t)
+  await migrateDatabase(pool)
+  const other = createDatabase(url.href)
+  cleanup.push(() => other.$client.end())
+  const year = 2040
+  const first = randomUUID(),
+    second = randomUUID(),
+    third = randomUUID()
+  await addFilm(pool, first, 'Halloween', year)
+  await addFilm(pool, second, 'Alien', year)
+  await markWatched(pool, second, true, year)
+  const original = await listFilms(pool, year)
+  await Promise.all([
+    removeFilm(pool, first, year),
+    editFilm(other, second, 'Alien (1979)', year),
+    addFilm(other, third, 'The Thing', year),
+    markWatched(pool, second, true, year)
+  ])
+  const result = await listFilms(other, year)
+  assert.deepEqual(
+    result.map(({ title, position, watched }) => ({
+      title,
+      position,
+      watched
+    })),
+    [
+      { title: 'Alien (1979)', position: 0, watched: true },
+      { title: 'The Thing', position: 1, watched: false }
+    ]
+  )
+  assert.equal(result[0].watchedAt, original[1].watchedAt)
+  assert.equal(result[0].createdAt, original[1].createdAt)
+  await assert.rejects(reorderFilms(pool, [first, second], year), {
+    status: 409
+  })
+  await assert.rejects(editFilm(pool, first, 'Deleted film', year), {
+    status: 404
+  })
+  assert.deepEqual(await removeFilm(pool, first, year), result)
+  assert.deepEqual(await listFilms(other, year), result)
+})
+
 test('tRPC transport validates inputs, requires auth and rejects unsafe requests', async (t) => {
   const { pool, url, cleanup } = await testDatabase(t)
   await migrateDatabase(pool)
@@ -321,15 +426,26 @@ test('tRPC transport validates inputs, requires auth and rejects unsafe requests
   }
   const previous = { ...process.env }
   process.env.DATABASE_URL = url.href
-  process.env.CLERK_ALLOWED_USER_IDS = 'user_Kyle,user_Rhiann'
+  Object.assign(process.env, {
+    BETTER_AUTH_URL: 'https://films.example.com',
+    BETTER_AUTH_SECRET: 'a-disposable-secret-that-is-long-enough',
+    BREVO_API_KEY: 'fixture-never-used-to-send',
+    AUTH_EMAIL_FROM: 'films@example.com',
+    AUTH_ALLOWED_EMAILS: 'kyle@example.com,rhiann@example.com'
+  })
   process.env.PUBLIC_URL = 'https://films.example.com'
   globals.spooktoberDatabase = pool
   cleanup.push(async () => {
     delete globals.spooktoberDatabase
     process.env = previous
   })
-  let userId: string | null = 'user_Kyle'
-  const trpcHandler = createTrpcHandler(async () => userId)
+  const viewer = (name: string) => ({
+    id: name,
+    email: `${name}@example.com`,
+    emailVerified: true
+  })
+  let signedIn: Viewer = viewer('kyle')
+  const trpcHandler = createTrpcHandler(async () => signedIn)
   const client = createTRPCClient<AppRouter>({
     links: [
       httpBatchLink({
@@ -382,6 +498,23 @@ test('tRPC transport validates inputs, requires auth and rejects unsafe requests
     }),
     /Enter a film title/
   )
+  const beforeEdit = (await client.films.list.query())[0]
+  const edited = await client.films.edit.mutate({
+    id,
+    title: ' The Thing (1982) ',
+    year: new Date().getFullYear()
+  })
+  assert.deepEqual(edited[0], {
+    ...beforeEdit,
+    title: 'The Thing (1982)',
+    updatedAt: edited[0].updatedAt
+  })
+  assert.deepEqual(await client.films.list.query(), edited)
+  for (const title of [' ', 'x'.repeat(201), 'bad\0title'])
+    await assert.rejects(
+      client.films.edit.mutate({ id, title, year: new Date().getFullYear() }),
+      /Enter a film title/
+    )
   await assert.rejects(
     client.films.reorder.mutate({
       ids: [id, id],
@@ -405,6 +538,12 @@ test('tRPC transport validates inputs, requires auth and rejects unsafe requests
     /no longer on the list/
   )
   await assert.rejects(
+    client.films.edit.mutate({ id, title: 'Wrong year', year: nextYear }),
+    /no longer on the list/
+  )
+  await client.films.remove.mutate({ id, year: nextYear })
+  assert.equal((await client.films.list.query())[0].title, 'The Thing (1982)')
+  await assert.rejects(
     client.films.reorder.mutate({ ids: [id], year: nextYear }),
     /list has changed/
   )
@@ -417,13 +556,32 @@ test('tRPC transport validates inputs, requires auth and rejects unsafe requests
     })
   )
   const beforeDenied = await listFilms(pool)
-  userId = null
+  signedIn = null
+  for (const user of [null, viewer('someone')]) {
+    signedIn = user
+    await assert.rejects(
+      client.films.edit.mutate({
+        id,
+        title: 'Forbidden',
+        year: new Date().getFullYear()
+      }),
+      (error: unknown) =>
+        (error as { meta?: { response?: Response } }).meta?.response?.status ===
+        (user === null ? 401 : 403)
+    )
+    await assert.rejects(
+      client.films.remove.mutate({ id, year: new Date().getFullYear() }),
+      (error: unknown) =>
+        (error as { meta?: { response?: Response } }).meta?.response?.status ===
+        (user === null ? 401 : 403)
+    )
+  }
+  signedIn = null
   const denied = await trpcHandler(
     new Request('http://localhost/api/trpc/films.list', {
       headers: {
-        'x-user-id': 'user_Kyle',
-        'x-clerk-auth-status': 'signed-in',
-        'x-clerk-auth-user-id': 'user_Kyle'
+        'x-user-id': 'kyle',
+        'x-user-email': 'kyle@example.com'
       }
     })
   )
@@ -442,7 +600,7 @@ test('tRPC transport validates inputs, requires auth and rejects unsafe requests
       body
     })
   assert.equal((await trpcHandler(post('{}'))).status, 401)
-  userId = 'user_SomeoneElse'
+  signedIn = viewer('someone')
   assert.equal(
     (await trpcHandler(new Request('http://localhost/api/trpc/films.list')))
       .status,
@@ -450,7 +608,7 @@ test('tRPC transport validates inputs, requires auth and rejects unsafe requests
   )
   assert.equal((await trpcHandler(post('{}'))).status, 403)
   assert.deepEqual(await listFilms(pool), beforeDenied)
-  userId = 'user_Rhiann'
+  signedIn = viewer('rhiann')
   assert.equal((await client.films.list.query()).length, 21)
   assert.equal(
     (await trpcHandler(post('{}', { origin: 'https://elsewhere.example' })))
@@ -463,6 +621,21 @@ test('tRPC transport validates inputs, requires auth and rejects unsafe requests
   )
   assert.equal((await trpcHandler(post('{'))).status, 400)
   assert.equal((await trpcHandler(post('x'.repeat(17000)))).status, 413)
+  const year = new Date().getFullYear()
+  const removed = await client.films.remove.mutate({ id, year })
+  assert.equal(removed.length, 20)
+  assert.ok(removed.every((film) => film.id !== id))
+  assert.deepEqual(
+    removed.map((film) => film.position),
+    Array.from({ length: 20 }, (_, i) => i)
+  )
+  assert.deepEqual(await client.films.remove.mutate({ id, year }), removed)
+  assert.deepEqual(await client.films.list.query(), removed)
+  await assert.rejects(
+    client.films.edit.mutate({ id, title: 'Gone', year }),
+    /no longer on the list/
+  )
+  assert.equal((await client.films.list.query({ year: nextYear })).length, 1)
 })
 
 test('a restricted runtime role can save films but cannot create schema or alter migration history', async (t) => {
@@ -488,10 +661,24 @@ test('a restricted runtime role can save films but cannot create schema or alter
   await addFilm(runtime, id, 'Runtime film')
   await markWatched(runtime, id, true)
   await reorderFilms(runtime, [id])
+  const edited = await editFilm(runtime, id, 'Renamed runtime film')
+  assert.equal(edited[0].title, 'Renamed runtime film')
+  const removed = await removeFilm(runtime, id)
+  assert.equal(removed.length, 20)
+  assert.ok(removed.every((film) => film.id !== id))
+  // The profile photo table is granted alongside the sign-in tables.
+  assert.deepEqual(
+    [
+      ...(await runtime.$client.unsafe(
+        'SELECT count(*)::int AS photos FROM user_profile'
+      ))
+    ],
+    [{ photos: 0 }]
+  )
+  await runtime.$client.unsafe('DELETE FROM user_profile')
   await assert.rejects(
     runtime.$client.unsafe('CREATE TABLE forbidden (id integer)')
   )
-  await assert.rejects(runtime.$client.unsafe('DELETE FROM films'))
   await assert.rejects(
     runtime.$client.unsafe('SELECT hash FROM drizzle.__drizzle_migrations')
   )
