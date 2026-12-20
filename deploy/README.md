@@ -268,7 +268,7 @@ sends the signed webhook, then runs [`await_release.py`](await_release.py):
 3. Only after the host reports success must the public `/healthz` report the commit
    in `X-Spooktober-Revision` (`READY_TIMEOUT`, 3 minutes).
 
-Protect `main` with required pull requests and a passing `CI / check`.
+Protect `main` with required pull requests and a passing `CI / Check`.
 
 The host deployer verifies the digest before running it. For independent verification:
 
